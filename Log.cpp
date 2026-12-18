@@ -119,6 +119,14 @@ public:
 	}
 };
 
+class FuncNameFormatItem :public LogFormatter::FormatItem {
+public:
+	FuncNameFormatItem() {}
+	void format(std::ostream& os, const LogEvent& event)const override {
+		os << event.getFuncName();
+	}
+};
+
 class LineFormatItem :public LogFormatter::FormatItem {
 public:
 	LineFormatItem() {}
@@ -221,6 +229,7 @@ void LogFormatter::init() {
 		XX(m, MessageFormatItem),
 		XX(T, TabFormatItem),
 		XX(f, FileNameFormatItem),
+		XX(F, FuncNameFormatItem),
 		XX(l, LineFormatItem),
 		XX(p, LevelFormatItem),
 		XX(d, DateTimeFormatItem),

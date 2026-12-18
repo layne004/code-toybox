@@ -34,8 +34,9 @@ enum class LogLevel {
  */
 class LogEvent {
 public:
-	LogEvent(const std::string& content, LogLevel level, int line, const std::string& filename="")
-		: m_content(content), m_level(level), m_line(line), m_filename(filename), m_time(std::time(nullptr))
+	LogEvent(const std::string& content, LogLevel level, int line, 
+		const std::string& filename="", const std::string& func = "")
+		: m_content(content), m_level(level), m_line(line), m_filename(filename), m_func(func), m_time(std::time(nullptr))
 	{
 	}
 	LogLevel getLevel() const { return m_level; }
@@ -63,6 +64,8 @@ public:
 
 	const std::string& getFilename()const { return m_filename; }
 
+	const std::string& getFuncName()const { return m_func; }
+
 	std::time_t getTime()const { return m_time; }
 
 private:
@@ -70,6 +73,7 @@ private:
 	LogLevel m_level;
 	int m_line;
 	std::string m_filename;
+	std::string m_func;
 	std::time_t m_time;
 };
 
@@ -79,7 +83,7 @@ private:
 class LogFormatter {
 public:
 	typedef std::shared_ptr<LogFormatter> ptr;
-	LogFormatter(const std::string& pattern = "%d%T[%p]%T%f:%l%T%m%n");
+	LogFormatter(const std::string& pattern = "%d%T[%p]%T%F%T%f:%l%T%m%n");
 
 	std::string format(const LogEvent& event)const;
 
@@ -171,11 +175,15 @@ public:
 		static Logger instance(LogLevel::DEBUG);
 		return instance;
 	}
+
+	bool shouldLog(LogLevel event_level) const{
+		return event_level >= m_level.load();
+	}
 	
 	void log(const LogEvent& event)
 	{
 		std::vector<LogAppender::ptr> tmp_appenders;
-		if (event.getLevel() < m_level.load())
+		if (!shouldLog(event.getLevel()))
 				return;
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
@@ -243,4 +251,15 @@ private:
 	std::mutex m_mutex;
 };
 
+#define LOG_AT(level, content) \
+do{							   \
+	if(Logger::getInstance().shouldLog(level)){		  \
+		 Logger::getInstance().log(LogEvent{content, level, __LINE__, __FILE__, __func__});  \
+	}	   \
+} while (false)
 
+#define LOG_DEBUG(content) LOG_AT(LogLevel::DEBUG, content)
+#define LOG_INFO(content) LOG_AT(LogLevel::INFO, content)
+#define LOG_WARN(content) LOG_AT(LogLevel::WARN, content)
+#define LOG_ERROR(content) LOG_AT(LogLevel::ERROR, content)
+#define LOG_FATAL(content) LOG_AT(LogLevel::FATAL, content)
