@@ -3,6 +3,47 @@
 #include <functional>
 #include <sstream>
 #include <utility>
+#include <cerrno>
+#include <iomanip>
+
+// anonymous namespace cannot accessed from outside
+namespace {
+	std::mutex& diagnosticMutex() {
+		static std::mutex m;
+		return m;
+	}
+
+	std::ostream*& diagnosticSink() {
+		static std::ostream* sink = &std::cerr;
+		return sink;
+	}
+
+	void setDiagnosticSink(std::ostream* sink) {
+		if (sink == nullptr)
+			return;
+		std::lock_guard<std::mutex> lock(diagnosticMutex());
+		diagnosticSink() = sink;
+	}
+
+	const char* LevelLabel(DiagnosticLevel level) {
+		return level == DiagnosticLevel::ERROR ? "ERROR" : "WARN";
+	}
+}
+
+void reportDiagnostic(DiagnosticLevel level,
+	const char* source,
+	const std::string& msg,
+	const std::string& ctx) 
+{
+	std::lock_guard<std::mutex> lock(diagnosticMutex());
+	std::ostream& os = *diagnosticSink();
+	os << '[' << LevelLabel(level) << "] " << source << ": " << msg;
+	if (!ctx.empty()) {
+		os << " | " << ctx;
+	}
+
+	os << '\n';
+}
 
 LogAppender::LogAppender(LogFormatter::ptr formatter) 
 :m_formatter(formatter? std::move(formatter) : std::make_shared<LogFormatter>())
@@ -16,13 +57,14 @@ StdoutAppender::StdoutAppender(LogFormatter::ptr formatter)
 
 }
 
-FileAppender::FileAppender(const std::string filepath, LogFormatter::ptr formatter)
+FileAppender::FileAppender(const std::string& filepath, LogFormatter::ptr formatter)
 	:LogAppender(formatter ? std::move(formatter) : std::make_shared<LogFormatter>()),
 	m_filepath(filepath)
 {
 	m_fs.open(m_filepath, std::ios::out | std::ios::app);
 	if (!m_fs.is_open()) {
-		std::cerr << "[ERROR] FileAppender(...) Unable to open file: " <<m_filepath<< std::endl;
+		//std::cerr << "[ERROR] FileAppender(...) Unable to open file: " <<m_filepath<< std::endl;
+		reportDiagnostic(DiagnosticLevel::ERROR, "FileAppender::FileAppender", "Unable to open file", m_filepath);
 		m_openerror = true;
 	}
 }
@@ -49,15 +91,23 @@ public:
 	void format(std::ostream& os, const LogEvent& event)const override {
 		std::time_t t = event.getTime();
 		std::tm now_tm{};
-		char time[80];
-		if (localtime_s(&now_tm, &t) == 0) {
-			std::strftime(time, sizeof(time), "%Y-%m-%d %H:%M:%S", &now_tm);
-			os<<std::string(time);
+
+		if (localtime_s(&now_tm, &t) != 0) {
+			//std::cerr << "[Error] DateTimeFormatItem::format() " << " localtime error" << std::endl;
+			reportDiagnostic(DiagnosticLevel::ERROR, "DateTimeFormatItem::format", "localtime error");
+			return;
 		}
-		else {
-			std::cerr << "[Error] DateTimeFormatItem::format() " << "localtime error" << std::endl;
-			os << "";
+
+		std::ostringstream oss;
+		// use put_time instead of strftime, then we can get rid of buffer
+		oss << std::put_time(&now_tm, "%Y-%m-%d %H:%M:%S");
+		if (!oss) {
+			reportDiagnostic(DiagnosticLevel::ERROR, "DateTimeFormatItem::format",
+				"put_time failed");
+			return;
 		}
+
+		os << oss.str();
 	}
 };
 
@@ -187,8 +237,11 @@ void LogFormatter::init() {
 		else {
 			auto it = s_format_items.find(v.second);
 			if (it == s_format_items.end()) {
-				std::cerr << "[ERROR] LogFormatter::init() \"" << m_pattern << "\" "
-					<< "%" << v.second << " is invalid" << std::endl;
+				// invalid formatItem
+				std::string msg = "%" + v.second + " is invalid";
+				std::string ctx = "pattern=\"" + m_pattern + "\"";
+				reportDiagnostic(DiagnosticLevel::ERROR, "LogFormatter::init", msg, ctx);
+
 				m_error = true;
 				// keep invalid format item as plain str.
 				m_items.push_back(FormatItem::ptr(new StringFormatItem("%"+v.second)));

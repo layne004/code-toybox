@@ -10,12 +10,22 @@
 #include <mutex>
 #include <atomic>
 
+// Independent diagnostic channel for the logger itself
+// Never routed through Logger (that would recurse)
+// Declared here because several inline members below call it
+enum class DiagnosticLevel{WARN, ERROR};
+
+void reportDiagnostic(DiagnosticLevel level,
+	const char* source,
+	const std::string& msg,
+	const std::string& ctx = std::string());
+
 enum class LogLevel {
-	DEBUG,
-	INFO,
-	WARN,
-	ERROR,
-	FATAL
+	DEBUG = 0,
+	INFO = 100,
+	WARN = 200,
+	ERROR = 300,
+	FATAL = 400
 };
 
 /**
@@ -133,13 +143,17 @@ private:
 
 class FileAppender : public LogAppender {
 public:
-	FileAppender(const std::string filepath, LogFormatter::ptr formatter = nullptr);
+	FileAppender(const std::string& filepath, LogFormatter::ptr formatter = nullptr);
 
 	void log(const LogEvent& event) override {
 		if (m_openerror)
 			return;
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_fs << m_formatter->format(event);
+		if (m_fs.fail()) {
+			//std::cerr << "[Error] FileAppender::log() " << "write failed" << std::endl;
+			reportDiagnostic(DiagnosticLevel::ERROR, "FileAppender::log", "write failed");
+		}
 	}
 private:
 	std::mutex m_mutex;
@@ -185,14 +199,16 @@ public:
 
 	void addAppender(LogAppender::ptr appender) {
 		if (appender == nullptr) {
-			std::cerr << "Appender is null." << std::endl;
+			//std::cerr << "Appender is null." << std::endl;
+			reportDiagnostic(DiagnosticLevel::WARN, "Logger::addAppender", "appender is null");
 			return;
 		}
 		
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
 			if (std::find(m_appenders.begin(), m_appenders.end(), appender) != m_appenders.end()) {
-				std::cerr << "This appender has already existed." << std::endl;
+				//std::cerr << "This appender has already existed." << std::endl;
+				reportDiagnostic(DiagnosticLevel::WARN, "Logger::addAppender", "appender has already existed");
 				return;
 			}
 			m_appenders.push_back(appender);
@@ -209,7 +225,8 @@ public:
 				return;
 			}
 		}
-		std::cerr << "There is no such appender in the logger." << std::endl;
+		//std::cerr << "There is no such appender in the logger." << std::endl;
+		reportDiagnostic(DiagnosticLevel::WARN, "Logger::delAppender", "there is no such appender in the logger");
 	}
 
 private:
